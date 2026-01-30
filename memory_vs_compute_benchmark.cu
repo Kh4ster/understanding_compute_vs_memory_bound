@@ -8,9 +8,6 @@
 #ifdef _OPENMP
 #include <omp.h>
 #endif
-#ifdef __AVX2__
-#include <immintrin.h>
-#endif
 
 namespace {
 
@@ -160,11 +157,6 @@ void print_cpu_info() {
 #else
     std::printf("CPU threads (OpenMP): 1 (OpenMP disabled)\n");
 #endif
-#ifdef __AVX2__
-    std::printf("CPU SIMD: AVX2 + FMA enabled\n");
-#else
-    std::printf("CPU SIMD: disabled (scalar fallback)\n");
-#endif
 }
 
 void print_cpu_peak_estimates() {
@@ -174,89 +166,13 @@ void print_cpu_peak_estimates() {
                 kCpuPeakBandwidthGBs, kCpuPeakFP32TFlops);
 }
 
+// CPU kernel using OpenMP parallel for with SIMD hints
+// The compiler auto-vectorizes across elements; inner K-loop has dependency chain
 template <int K>
-float run_cpu(const float* x, const float* y, float* z,
-              float a, float b, int N, int iters, bool warmup) {
-#ifdef __AVX2__
-    // Use AVX2 with multiple accumulators to hide FMA latency.
-    // Process 8 x 8 = 64 floats per iteration for better memory bandwidth.
-    // Use streaming stores (non-temporal) to bypass cache on writes.
-    // Use prefetching to hide memory latency.
-    constexpr int kSimdWidth = 8;
-    constexpr int kUnroll = 8;  // Increased unroll for better bandwidth
-    constexpr int kChunk = kSimdWidth * kUnroll;  // 64 floats = 256 bytes = 4 cache lines
-    constexpr int kPrefetchDist = 16;  // Prefetch 16 chunks ahead
-    const int N_aligned = (N / kChunk) * kChunk;
-
-    const __m256 va = _mm256_set1_ps(a);
-    const __m256 vb = _mm256_set1_ps(b);
-
+float run_cpu(const float* __restrict__ x, const float* __restrict__ y, 
+              float* __restrict__ z, float a, float b, int N, int iters, bool warmup) {
     auto run_once = [&]() {
-#pragma omp parallel for schedule(static)
-        for (int i = 0; i < N_aligned; i += kChunk) {
-            // Prefetch future data
-            if (i + kPrefetchDist * kChunk < N_aligned) {
-                _mm_prefetch(reinterpret_cast<const char*>(&x[i + kPrefetchDist * kChunk]), _MM_HINT_T0);
-                _mm_prefetch(reinterpret_cast<const char*>(&y[i + kPrefetchDist * kChunk]), _MM_HINT_T0);
-            }
-
-            // Load and add
-            __m256 r0 = _mm256_add_ps(_mm256_loadu_ps(&x[i + 0 * kSimdWidth]),
-                                      _mm256_loadu_ps(&y[i + 0 * kSimdWidth]));
-            __m256 r1 = _mm256_add_ps(_mm256_loadu_ps(&x[i + 1 * kSimdWidth]),
-                                      _mm256_loadu_ps(&y[i + 1 * kSimdWidth]));
-            __m256 r2 = _mm256_add_ps(_mm256_loadu_ps(&x[i + 2 * kSimdWidth]),
-                                      _mm256_loadu_ps(&y[i + 2 * kSimdWidth]));
-            __m256 r3 = _mm256_add_ps(_mm256_loadu_ps(&x[i + 3 * kSimdWidth]),
-                                      _mm256_loadu_ps(&y[i + 3 * kSimdWidth]));
-            __m256 r4 = _mm256_add_ps(_mm256_loadu_ps(&x[i + 4 * kSimdWidth]),
-                                      _mm256_loadu_ps(&y[i + 4 * kSimdWidth]));
-            __m256 r5 = _mm256_add_ps(_mm256_loadu_ps(&x[i + 5 * kSimdWidth]),
-                                      _mm256_loadu_ps(&y[i + 5 * kSimdWidth]));
-            __m256 r6 = _mm256_add_ps(_mm256_loadu_ps(&x[i + 6 * kSimdWidth]),
-                                      _mm256_loadu_ps(&y[i + 6 * kSimdWidth]));
-            __m256 r7 = _mm256_add_ps(_mm256_loadu_ps(&x[i + 7 * kSimdWidth]),
-                                      _mm256_loadu_ps(&y[i + 7 * kSimdWidth]));
-
-            // FMA iterations
-            for (int k = 0; k < K; ++k) {
-                r0 = _mm256_fmadd_ps(va, r0, vb);
-                r1 = _mm256_fmadd_ps(va, r1, vb);
-                r2 = _mm256_fmadd_ps(va, r2, vb);
-                r3 = _mm256_fmadd_ps(va, r3, vb);
-                r4 = _mm256_fmadd_ps(va, r4, vb);
-                r5 = _mm256_fmadd_ps(va, r5, vb);
-                r6 = _mm256_fmadd_ps(va, r6, vb);
-                r7 = _mm256_fmadd_ps(va, r7, vb);
-            }
-
-            // Streaming stores - bypass cache, write directly to memory
-            // This avoids read-for-ownership traffic on the write side
-            _mm256_stream_ps(&z[i + 0 * kSimdWidth], r0);
-            _mm256_stream_ps(&z[i + 1 * kSimdWidth], r1);
-            _mm256_stream_ps(&z[i + 2 * kSimdWidth], r2);
-            _mm256_stream_ps(&z[i + 3 * kSimdWidth], r3);
-            _mm256_stream_ps(&z[i + 4 * kSimdWidth], r4);
-            _mm256_stream_ps(&z[i + 5 * kSimdWidth], r5);
-            _mm256_stream_ps(&z[i + 6 * kSimdWidth], r6);
-            _mm256_stream_ps(&z[i + 7 * kSimdWidth], r7);
-        }
-
-        // Memory fence to ensure streaming stores complete
-        _mm_sfence();
-
-        // Scalar remainder
-        for (int i = N_aligned; i < N; ++i) {
-            float r = x[i] + y[i];
-            for (int k = 0; k < K; ++k) {
-                r = a * r + b;
-            }
-            z[i] = r;
-        }
-    };
-#else
-    auto run_once = [&]() {
-#pragma omp parallel for schedule(static)
+#pragma omp parallel for simd schedule(static)
         for (int i = 0; i < N; ++i) {
             float r = x[i] + y[i];
             for (int k = 0; k < K; ++k) {
@@ -265,7 +181,6 @@ float run_cpu(const float* x, const float* y, float* z,
             z[i] = r;
         }
     };
-#endif
 
     if (warmup) {
         run_once();
@@ -314,8 +229,7 @@ int main(int argc, char** argv) {
         cpu_iters = 1;
     }
 
-    // Allocate aligned memory for optimal SIMD and streaming store performance
-    // 64-byte alignment ensures cache line alignment for all modern CPUs
+    // Allocate aligned memory for optimal SIMD performance
     float* h_x = static_cast<float*>(std::aligned_alloc(64, N * sizeof(float)));
     float* h_y = static_cast<float*>(std::aligned_alloc(64, N * sizeof(float)));
     float* h_z = static_cast<float*>(std::aligned_alloc(64, N * sizeof(float)));
