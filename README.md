@@ -98,3 +98,64 @@ So:
 - `K = 4` (0.83 F/B) is strongly memory-bound.
 - `K = 512` (85.5 F/B) is near the boundary.
 - `K = 2048` (341.5 F/B) is compute-bound.
+
+## CPU comparison
+
+The program also runs a CPU version of the same kernel so you can compare
+CPU vs GPU behavior. It reports the same metrics (GB/s, TFLOP/s, F/B).
+
+The CPU code uses AVX2 SIMD with multiple accumulators to hide FMA latency.
+
+### How to compute CPU peak throughput (general)
+
+**Peak memory bandwidth:**
+
+```
+bandwidth (GB/s) = channels × speed (MT/s) × bus_width (bits) / 8 / 1000
+```
+
+- **channels**: number of memory channels (typically 2 for desktop/laptop, 4-8 for servers)
+- **speed**: RAM speed in MT/s (megatransfers/sec), e.g. DDR4-3200 = 3200 MT/s, DDR5-5600 = 5600 MT/s
+- **bus_width**: bits per channel (64 bits for standard DDR)
+
+**Peak FP32 compute (with AVX2+FMA):**
+
+```
+FP32 (TFLOP/s) = cores × FLOPs_per_cycle × frequency (GHz) / 1000
+```
+
+- **cores**: number of physical cores
+- **FLOPs_per_cycle**: depends on SIMD width
+  - AVX2 + FMA: 8 floats × 2 (multiply + add) = 16 FLOPs/cycle
+  - AVX-512 + FMA: 16 floats × 2 = 32 FLOPs/cycle
+  - Scalar: 2 FLOPs/cycle (1 FMA)
+- **frequency**: all-core turbo frequency in GHz
+
+For hybrid CPUs (Intel 12th gen+), compute P-cores and E-cores separately and sum.
+
+### Reference system: Intel Core i9-13900HX + DDR5-5600
+
+**Configuration:**
+- CPU: Intel Core i9-13900HX (8 P-cores + 16 E-cores)
+- RAM: DDR5-5600 dual-channel
+
+**Theoretical peaks:**
+- Memory: `2 × 5600 × 64 / 8 / 1000 = 89.6 GB/s`
+- FP32: `(8 × 16 × 4.0) + (16 × 16 × 3.0) = 1.28 TFLOP/s`
+
+**Sustained throughput (measured):**
+- Memory bandwidth ≈ `44 GB/s` (from `K = 4`)
+- FP32 throughput ≈ `1.0 TFLOP/s` (from `K = 2048`)
+
+**CPU roofline threshold:**
+- `1.0 TF / 44 GB/s ≈ 23 F/B`
+
+So for this CPU:
+- `K = 4` (0.83 F/B) is memory-bound.
+- `K = 512` (85.5 F/B) is compute-bound.
+- `K = 2048` (341.5 F/B) is strongly compute-bound.
+
+**Observed timings (N = 2^24):**
+- `K = 4`: ~4.6 ms (memory-bound)
+- `K = 512`: ~17 ms (compute-bound)
+- `K = 2048`: ~67 ms (compute-bound)

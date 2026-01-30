@@ -5,7 +5,8 @@
 Use `nvcc` with a recent CUDA toolkit:
 
 ```bash
-nvcc -lineinfo -arch=native -o memory_vs_compute_benchmark memory_vs_compute_benchmark.cu
+nvcc -lineinfo -arch=native -Xcompiler "-fopenmp -march=native -ffast-math" -O3 \
+  -o memory_vs_compute_benchmark memory_vs_compute_benchmark.cu
 ```
 
 ## Run
@@ -20,12 +21,25 @@ Run once (useful for profilers):
 ./memory_vs_compute_benchmark --once
 ```
 
+Run only one side:
+
+```bash
+./memory_vs_compute_benchmark --gpu-only
+./memory_vs_compute_benchmark --cpu-only
+```
+
+Control iterations (useful for CPU runtime):
+
+```bash
+./memory_vs_compute_benchmark --cpu-iters 5 --gpu-iters 100
+```
+
 ## Nsight Compute (ncu)
 
 Profile the single-iteration run:
 
 ```bash
-ncu --set full -o bench_memory_vs_compute_benchmark ./memory_vs_compute_benchmark --once
+ncu --set full -o bench_memory_vs_compute_benchmark ./memory_vs_compute_benchmark --once --gpu-only
 ```
 
 ### Metrics to focus on
